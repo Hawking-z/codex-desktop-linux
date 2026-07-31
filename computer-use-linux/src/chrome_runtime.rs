@@ -1480,7 +1480,21 @@ fn start_app_server(
         }
     }
 
-    let mut command = Command::new(&entry.paths.codex_cli_path);
+    let javascript_cli = matches!(
+        entry
+            .paths
+            .codex_cli_path
+            .extension()
+            .and_then(|extension| extension.to_str()),
+        Some("js" | "mjs" | "cjs")
+    );
+    let mut command = if javascript_cli {
+        let mut command = Command::new(&entry.paths.node_path);
+        command.arg(&entry.paths.codex_cli_path);
+        command
+    } else {
+        Command::new(&entry.paths.codex_cli_path)
+    };
     command
         .arg("-c")
         .arg("features.code_mode_host=true")
@@ -3242,6 +3256,55 @@ while True:
         .unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         path
+    }
+
+    #[test]
+    fn javascript_app_server_uses_manifest_node_path() {
+        let root = test_root("javascript-app-server-node-path");
+        fs::create_dir_all(&root).unwrap();
+        let old_node = root.join("old-node");
+        fs::write(&old_node, "#!/bin/sh\nexit 42\n").unwrap();
+        fs::set_permissions(&old_node, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let javascript_cli = root.join("codex.js");
+        fs::write(
+            &javascript_cli,
+            format!(
+                "#!{}\n{}",
+                old_node.display(),
+                r#"
+const net = require("node:net");
+const listenIndex = process.argv.indexOf("--listen");
+const socketPath = process.argv[listenIndex + 1].replace("unix://", "");
+const server = net.createServer();
+server.listen(socketPath);
+process.on("SIGTERM", () => server.close(() => process.exit(0)));
+setInterval(() => {}, 1000);
+"#
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&javascript_cli, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mut entry = test_entry();
+        entry.paths.codex_cli_path = javascript_cli;
+        entry.paths.codex_home = root.clone();
+        entry.paths.node_path = test_executable("node");
+        let runtime_root = root.join("runtime");
+
+        let mut process = start_app_server(
+            &entry,
+            "abcdefghijklmnopabcdefghijklmnop",
+            "sidepanel-javascript-cli",
+            41000,
+            &runtime_root,
+            1,
+            Duration::from_secs(1),
+        )
+        .expect("JavaScript Codex CLI should be launched with the manifest Node path");
+
+        stop_managed_process(&mut process);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
