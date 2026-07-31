@@ -1879,11 +1879,6 @@ find_fnm_codex_cli() {
 }
 
 find_codex_cli() {
-    if command -v codex >/dev/null 2>&1; then
-        command -v codex
-        return 0
-    fi
-
     if [ -n "${HOMEBREW_PREFIX:-}" ]; then
         local homebrew_candidate="$HOMEBREW_PREFIX/bin/codex"
         if [ -x "$homebrew_candidate" ]; then
@@ -1924,7 +1919,20 @@ find_codex_cli() {
         "$HOME/.local/share/pnpm/codex" \
         "$HOME/.linuxbrew/bin/codex" \
         "/home/linuxbrew/.linuxbrew/bin/codex" \
-        "$HOME/.local/bin/codex" \
+        "$HOME/.local/bin/codex"
+    do
+        if [ -x "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+
+    if command -v codex >/dev/null 2>&1; then
+        command -v codex
+        return 0
+    fi
+
+    for candidate in \
         "/usr/local/bin/codex" \
         "/usr/bin/codex"
     do

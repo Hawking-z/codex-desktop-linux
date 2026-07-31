@@ -6971,8 +6971,17 @@ PY
     printf '#!/usr/bin/env bash\nprintf "codex-cli 9.999.0\\n"\n' > "$fake_home/.npm-global/bin/codex"
     chmod +x "$path_cli_bin/codex" "$fake_home/.npm-global/bin/codex"
 
+    local nvm_home="$workspace/nvm-home"
+    local nvm_bin="$nvm_home/.nvm/versions/node/v22.22.2/bin"
+    mkdir -p "$nvm_bin"
+    printf '#!/usr/bin/env bash\nprintf "codex-cli 0.146.0\\n"\n' > "$nvm_bin/codex"
+    printf 'export PATH="${NVM_TEST_BIN:?}:$PATH"\n' > "$nvm_home/.nvm/nvm.sh"
+    chmod +x "$nvm_bin/codex"
+    selected_cli="$(env -i PATH="$path_cli_bin:$clean_tool_path" HOME="$nvm_home" NVM_TEST_BIN="$nvm_bin" "$launcher_probe" find)"
+    [ "$selected_cli" = "$nvm_bin/codex" ] || fail "CLI lookup must prefer active NVM over an ambient PATH hit, got $selected_cli"
+
     selected_cli="$(env -i PATH="$path_cli_bin:$clean_tool_path" HOME="$fake_home" "$launcher_probe" find)"
-    [ "$selected_cli" = "$path_cli_bin/codex" ] || fail "CLI lookup must keep the first PATH hit, got $selected_cli"
+    [ "$selected_cli" = "$fake_home/.npm-global/bin/codex" ] || fail "CLI lookup must prefer a user-managed install over an ambient PATH hit, got $selected_cli"
 
     local brew_home="$workspace/brew-home"
     mkdir -p "$brew_home/.linuxbrew/bin"
