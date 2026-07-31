@@ -6343,6 +6343,7 @@ EOF
     assert_contains "$REPO_DIR/launcher/start.sh.template" "make_tree_owner_trusted"
     assert_contains "$REPO_DIR/launcher/start.sh.template" "clear_bundled_marketplace_tmp_cache"
     assert_not_contains "$REPO_DIR/launcher/start.sh.template" "monitor_bundled_marketplace_tmp_permissions"
+    assert_contains "$REPO_DIR/launcher/start.sh.template" "extension-ids.json"
     assert_contains "$REPO_DIR/launcher/start.sh.template" "extension-id.json"
     assert_contains "$REPO_DIR/launcher/start.sh.template" ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts"
     assert_contains "$REPO_DIR/launcher/start.sh.template" ".config/chromium/NativeMessagingHosts"
@@ -8721,21 +8722,19 @@ JSON
 test_chrome_native_host_manifest_writer() {
     info "Checking Chrome native host manifest writer"
     local workspace="$TMP_DIR/chrome-native-host-manifest"
-    local plugin_dir="$workspace/plugin"
     local home_dir="$workspace/home"
     local app_dir="$workspace/app"
     local host_path="$workspace/extension-host"
     local manifest_path
 
-    mkdir -p "$plugin_dir/scripts" "$home_dir" "$app_dir/.codex-linux" "$(dirname "$host_path")"
+    mkdir -p "$home_dir" "$app_dir/.codex-linux" "$(dirname "$host_path")"
     printf '#!/bin/sh\n' > "$host_path"
     chmod +x "$host_path"
-    cat > "$plugin_dir/scripts/extension-id.json" <<'JSON'
-{"extensionId":"abcdefghijklmnopabcdefghijklmnop","extensionHostName":"com.example.codextest"}
-JSON
     printf '%s\n' ".config/example-browser/NativeMessagingHosts" > "$app_dir/.codex-linux/chrome-native-host-manifest-paths"
 
-    python3 - "$REPO_DIR/launcher/start.sh.template" "$host_path" "$home_dir" "$plugin_dir" "$app_dir" <<'PY'
+    run_chrome_native_host_manifest_writer() {
+        local plugin_dir="$1"
+        python3 - "$REPO_DIR/launcher/start.sh.template" "$host_path" "$home_dir" "$plugin_dir" "$app_dir" <<'PY'
 import subprocess
 import sys
 from pathlib import Path
@@ -8752,6 +8751,14 @@ subprocess.run(
     check=True,
 )
 PY
+    }
+
+    local current_plugin_dir="$workspace/current-plugin"
+    mkdir -p "$current_plugin_dir/scripts"
+    cat > "$current_plugin_dir/scripts/extension-ids.json" <<'JSON'
+{"extensionIds":["abcdefghijklmnopabcdefghijklmnop","ponmlkjihgfedcbaponmlkjihgfedcba"],"extensionHostName":"com.example.codextest"}
+JSON
+    run_chrome_native_host_manifest_writer "$current_plugin_dir"
 
     for relative in \
         ".config/google-chrome/NativeMessagingHosts" \
@@ -8762,8 +8769,37 @@ PY
         assert_file_exists "$manifest_path"
         assert_contains "$manifest_path" "com.example.codextest"
         assert_contains "$manifest_path" "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
+        assert_contains "$manifest_path" "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba/"
         assert_contains "$manifest_path" "$host_path"
     done
+
+
+    local legacy_plugin_dir="$workspace/legacy-plugin"
+    mkdir -p "$legacy_plugin_dir/scripts"
+    cat > "$legacy_plugin_dir/scripts/extension-id.json" <<'JSON'
+{"extensionId":"ponmlkjihgfedcbaponmlkjihgfedcba","extensionHostName":"com.example.codexlegacy"}
+JSON
+    run_chrome_native_host_manifest_writer "$legacy_plugin_dir"
+
+    manifest_path="$home_dir/.config/google-chrome/NativeMessagingHosts/com.example.codexlegacy.json"
+    assert_file_exists "$manifest_path"
+    assert_contains "$manifest_path" "com.example.codexlegacy"
+    assert_contains "$manifest_path" "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba/"
+    assert_contains "$manifest_path" "$host_path"
+
+    local fallback_plugin_dir="$workspace/fallback-plugin"
+    mkdir -p "$fallback_plugin_dir/scripts"
+    cat > "$fallback_plugin_dir/scripts/installManifest.mjs" <<'JS'
+var metadata={extensionIds:["abcdefghijklmnopabcdefghijklmnop","ponmlkjihgfedcbaponmlkjihgfedcba"],extensionHostName:"com.example.codexfallback"};
+JS
+    run_chrome_native_host_manifest_writer "$fallback_plugin_dir"
+
+    manifest_path="$home_dir/.config/google-chrome/NativeMessagingHosts/com.example.codexfallback.json"
+    assert_file_exists "$manifest_path"
+    assert_contains "$manifest_path" "com.example.codexfallback"
+    assert_contains "$manifest_path" "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
+    assert_contains "$manifest_path" "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba/"
+    assert_contains "$manifest_path" "$host_path"
 }
 
 make_fake_extracted_asar() {
