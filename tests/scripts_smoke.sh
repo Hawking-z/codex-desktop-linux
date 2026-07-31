@@ -7320,6 +7320,52 @@ SCRIPT
     stable_path="$(HOME="$trust_workspace/home" python3 "$REPO_DIR/launcher/cli-launch-path.py" "$visible_cli")"
     [ "$stable_path" = "$(realpath "$external_root/bin/codex")" ] || \
         fail "launcher CLI resolution must follow external package-manager symlink targets"
+
+    local npm_root="$trust_workspace/npm-group-writable"
+    local npm_package="$npm_root/lib/node_modules/@openai/codex"
+    local npm_cli="$npm_package/bin/codex.js"
+    local native_package
+    local native_triple
+    case "$(uname -m)" in
+        x86_64)
+            native_package="codex-linux-x64"
+            native_triple="x86_64-unknown-linux-musl"
+            ;;
+        aarch64|arm64)
+            native_package="codex-linux-arm64"
+            native_triple="aarch64-unknown-linux-musl"
+            ;;
+        *)
+            fail "launcher CLI isolation test does not support $(uname -m)"
+            ;;
+    esac
+    local native_cli="$npm_package/node_modules/@openai/$native_package/vendor/$native_triple/bin/codex"
+    mkdir -p "$(dirname "$npm_cli")" "$(dirname "$native_cli")"
+    printf '%s\n' '{"name":"@openai/codex"}' > "$npm_package/package.json"
+    printf '%s\n' '#!/usr/bin/env node' 'await import("node:fs");' > "$npm_cli"
+    cat > "$native_cli" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' 'codex-cli npm-native-test'
+SCRIPT
+    chmod 0775 "$npm_cli" "$native_cli"
+    find "$npm_root" -type d -exec chmod 0775 {} +
+
+    stable_path="$(HOME="$trust_workspace/home" CODEX_HOME="$codex_home" \
+        python3 "$REPO_DIR/launcher/cli-launch-path.py" "$npm_cli")"
+    case "$stable_path" in
+        "$codex_home/.chrome-native-host/cli/"*/codex) ;;
+        *) fail "npm JavaScript CLI must resolve to a private Chrome runtime copy" ;;
+    esac
+    [ "$stable_path" != "$(realpath "$npm_cli")" ] || \
+        fail "npm JavaScript CLI must not remain in a group-writable package tree"
+    cmp -s "$native_cli" "$stable_path" || \
+        fail "private Chrome runtime copy must contain the npm package native CLI"
+    [ "$(stat -c '%a' "$stable_path")" = "700" ] || \
+        fail "private Chrome runtime CLI must be owner-only executable"
+    [ "$(stat -c '%a' "$(dirname "$stable_path")")" = "700" ] || \
+        fail "private Chrome runtime version directory must be owner-only"
+    [ "$(stat -c '%a' "$codex_home/.chrome-native-host/cli")" = "700" ] || \
+        fail "private Chrome runtime cache must be owner-only"
 }
 
 test_webview_server_cache_policy() {
