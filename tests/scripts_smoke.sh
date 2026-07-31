@@ -6343,6 +6343,7 @@ EOF
     assert_contains "$REPO_DIR/launcher/start.sh.template" "make_tree_owner_trusted"
     assert_contains "$REPO_DIR/launcher/start.sh.template" "clear_bundled_marketplace_tmp_cache"
     assert_not_contains "$REPO_DIR/launcher/start.sh.template" "monitor_bundled_marketplace_tmp_permissions"
+    assert_contains "$REPO_DIR/launcher/start.sh.template" "extension-ids.json"
     assert_contains "$REPO_DIR/launcher/start.sh.template" "extension-id.json"
     assert_contains "$REPO_DIR/launcher/start.sh.template" ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts"
     assert_contains "$REPO_DIR/launcher/start.sh.template" ".config/chromium/NativeMessagingHosts"
@@ -6971,8 +6972,17 @@ PY
     printf '#!/usr/bin/env bash\nprintf "codex-cli 9.999.0\\n"\n' > "$fake_home/.npm-global/bin/codex"
     chmod +x "$path_cli_bin/codex" "$fake_home/.npm-global/bin/codex"
 
+    local nvm_home="$workspace/nvm-home"
+    local nvm_bin="$nvm_home/.nvm/versions/node/v22.22.2/bin"
+    mkdir -p "$nvm_bin"
+    printf '#!/usr/bin/env bash\nprintf "codex-cli 0.146.0\\n"\n' > "$nvm_bin/codex"
+    printf 'export PATH="${NVM_TEST_BIN:?}:$PATH"\n' > "$nvm_home/.nvm/nvm.sh"
+    chmod +x "$nvm_bin/codex"
+    selected_cli="$(env -i PATH="$path_cli_bin:$clean_tool_path" HOME="$nvm_home" NVM_TEST_BIN="$nvm_bin" "$launcher_probe" find)"
+    [ "$selected_cli" = "$nvm_bin/codex" ] || fail "CLI lookup must prefer active NVM over an ambient PATH hit, got $selected_cli"
+
     selected_cli="$(env -i PATH="$path_cli_bin:$clean_tool_path" HOME="$fake_home" "$launcher_probe" find)"
-    [ "$selected_cli" = "$path_cli_bin/codex" ] || fail "CLI lookup must keep the first PATH hit, got $selected_cli"
+    [ "$selected_cli" = "$fake_home/.npm-global/bin/codex" ] || fail "CLI lookup must prefer a user-managed install over an ambient PATH hit, got $selected_cli"
 
     local brew_home="$workspace/brew-home"
     mkdir -p "$brew_home/.linuxbrew/bin"
@@ -7310,6 +7320,52 @@ SCRIPT
     stable_path="$(HOME="$trust_workspace/home" python3 "$REPO_DIR/launcher/cli-launch-path.py" "$visible_cli")"
     [ "$stable_path" = "$(realpath "$external_root/bin/codex")" ] || \
         fail "launcher CLI resolution must follow external package-manager symlink targets"
+
+    local npm_root="$trust_workspace/npm-group-writable"
+    local npm_package="$npm_root/lib/node_modules/@openai/codex"
+    local npm_cli="$npm_package/bin/codex.js"
+    local native_package
+    local native_triple
+    case "$(uname -m)" in
+        x86_64)
+            native_package="codex-linux-x64"
+            native_triple="x86_64-unknown-linux-musl"
+            ;;
+        aarch64|arm64)
+            native_package="codex-linux-arm64"
+            native_triple="aarch64-unknown-linux-musl"
+            ;;
+        *)
+            fail "launcher CLI isolation test does not support $(uname -m)"
+            ;;
+    esac
+    local native_cli="$npm_package/node_modules/@openai/$native_package/vendor/$native_triple/bin/codex"
+    mkdir -p "$(dirname "$npm_cli")" "$(dirname "$native_cli")"
+    printf '%s\n' '{"name":"@openai/codex"}' > "$npm_package/package.json"
+    printf '%s\n' '#!/usr/bin/env node' 'await import("node:fs");' > "$npm_cli"
+    cat > "$native_cli" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' 'codex-cli npm-native-test'
+SCRIPT
+    chmod 0775 "$npm_cli" "$native_cli"
+    find "$npm_root" -type d -exec chmod 0775 {} +
+
+    stable_path="$(HOME="$trust_workspace/home" CODEX_HOME="$codex_home" \
+        python3 "$REPO_DIR/launcher/cli-launch-path.py" "$npm_cli")"
+    case "$stable_path" in
+        "$codex_home/.chrome-native-host/cli/"*/codex) ;;
+        *) fail "npm JavaScript CLI must resolve to a private Chrome runtime copy" ;;
+    esac
+    [ "$stable_path" != "$(realpath "$npm_cli")" ] || \
+        fail "npm JavaScript CLI must not remain in a group-writable package tree"
+    cmp -s "$native_cli" "$stable_path" || \
+        fail "private Chrome runtime copy must contain the npm package native CLI"
+    [ "$(stat -c '%a' "$stable_path")" = "700" ] || \
+        fail "private Chrome runtime CLI must be owner-only executable"
+    [ "$(stat -c '%a' "$(dirname "$stable_path")")" = "700" ] || \
+        fail "private Chrome runtime version directory must be owner-only"
+    [ "$(stat -c '%a' "$codex_home/.chrome-native-host/cli")" = "700" ] || \
+        fail "private Chrome runtime cache must be owner-only"
 }
 
 test_webview_server_cache_policy() {
@@ -8712,21 +8768,19 @@ JSON
 test_chrome_native_host_manifest_writer() {
     info "Checking Chrome native host manifest writer"
     local workspace="$TMP_DIR/chrome-native-host-manifest"
-    local plugin_dir="$workspace/plugin"
     local home_dir="$workspace/home"
     local app_dir="$workspace/app"
     local host_path="$workspace/extension-host"
     local manifest_path
 
-    mkdir -p "$plugin_dir/scripts" "$home_dir" "$app_dir/.codex-linux" "$(dirname "$host_path")"
+    mkdir -p "$home_dir" "$app_dir/.codex-linux" "$(dirname "$host_path")"
     printf '#!/bin/sh\n' > "$host_path"
     chmod +x "$host_path"
-    cat > "$plugin_dir/scripts/extension-id.json" <<'JSON'
-{"extensionId":"abcdefghijklmnopabcdefghijklmnop","extensionHostName":"com.example.codextest"}
-JSON
     printf '%s\n' ".config/example-browser/NativeMessagingHosts" > "$app_dir/.codex-linux/chrome-native-host-manifest-paths"
 
-    python3 - "$REPO_DIR/launcher/start.sh.template" "$host_path" "$home_dir" "$plugin_dir" "$app_dir" <<'PY'
+    run_chrome_native_host_manifest_writer() {
+        local plugin_dir="$1"
+        python3 - "$REPO_DIR/launcher/start.sh.template" "$host_path" "$home_dir" "$plugin_dir" "$app_dir" <<'PY'
 import subprocess
 import sys
 from pathlib import Path
@@ -8743,6 +8797,14 @@ subprocess.run(
     check=True,
 )
 PY
+    }
+
+    local current_plugin_dir="$workspace/current-plugin"
+    mkdir -p "$current_plugin_dir/scripts"
+    cat > "$current_plugin_dir/scripts/extension-ids.json" <<'JSON'
+{"extensionIds":["abcdefghijklmnopabcdefghijklmnop","ponmlkjihgfedcbaponmlkjihgfedcba"],"extensionHostName":"com.example.codextest"}
+JSON
+    run_chrome_native_host_manifest_writer "$current_plugin_dir"
 
     for relative in \
         ".config/google-chrome/NativeMessagingHosts" \
@@ -8753,8 +8815,37 @@ PY
         assert_file_exists "$manifest_path"
         assert_contains "$manifest_path" "com.example.codextest"
         assert_contains "$manifest_path" "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
+        assert_contains "$manifest_path" "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba/"
         assert_contains "$manifest_path" "$host_path"
     done
+
+
+    local legacy_plugin_dir="$workspace/legacy-plugin"
+    mkdir -p "$legacy_plugin_dir/scripts"
+    cat > "$legacy_plugin_dir/scripts/extension-id.json" <<'JSON'
+{"extensionId":"ponmlkjihgfedcbaponmlkjihgfedcba","extensionHostName":"com.example.codexlegacy"}
+JSON
+    run_chrome_native_host_manifest_writer "$legacy_plugin_dir"
+
+    manifest_path="$home_dir/.config/google-chrome/NativeMessagingHosts/com.example.codexlegacy.json"
+    assert_file_exists "$manifest_path"
+    assert_contains "$manifest_path" "com.example.codexlegacy"
+    assert_contains "$manifest_path" "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba/"
+    assert_contains "$manifest_path" "$host_path"
+
+    local fallback_plugin_dir="$workspace/fallback-plugin"
+    mkdir -p "$fallback_plugin_dir/scripts"
+    cat > "$fallback_plugin_dir/scripts/installManifest.mjs" <<'JS'
+var metadata={extensionIds:["abcdefghijklmnopabcdefghijklmnop","ponmlkjihgfedcbaponmlkjihgfedcba"],extensionHostName:"com.example.codexfallback"};
+JS
+    run_chrome_native_host_manifest_writer "$fallback_plugin_dir"
+
+    manifest_path="$home_dir/.config/google-chrome/NativeMessagingHosts/com.example.codexfallback.json"
+    assert_file_exists "$manifest_path"
+    assert_contains "$manifest_path" "com.example.codexfallback"
+    assert_contains "$manifest_path" "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
+    assert_contains "$manifest_path" "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba/"
+    assert_contains "$manifest_path" "$host_path"
 }
 
 make_fake_extracted_asar() {

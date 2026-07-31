@@ -1140,30 +1140,56 @@ plugin_dir = pathlib.Path(sys.argv[3])
 app_dir = pathlib.Path(sys.argv[4])
 scripts_dir = plugin_dir / "scripts"
 
-extension_id = None
+extension_ids = []
 host_name = None
 
-extension_id_json = scripts_dir / "extension-id.json"
+extension_ids_json = scripts_dir / "extension-ids.json"
 try:
-    data = json.loads(extension_id_json.read_text(encoding="utf-8"))
-    extension_id = data.get("extensionId")
+    data = json.loads(extension_ids_json.read_text(encoding="utf-8"))
+    extension_ids = data.get("extensionIds")
     host_name = data.get("extensionHostName")
 except OSError:
     pass
 
-if extension_id is None or host_name is None:
+if not isinstance(extension_ids, list) or not extension_ids or host_name is None:
+    extension_id_json = scripts_dir / "extension-id.json"
+    try:
+        data = json.loads(extension_id_json.read_text(encoding="utf-8"))
+        extension_id = data.get("extensionId")
+        if (not isinstance(extension_ids, list) or not extension_ids) and isinstance(extension_id, str):
+            extension_ids = [extension_id]
+        if host_name is None:
+            host_name = data.get("extensionHostName")
+    except OSError:
+        pass
+
+if not isinstance(extension_ids, list) or not extension_ids or host_name is None:
     install_manifest = (scripts_dir / "installManifest.mjs").read_text(encoding="utf-8")
+    extension_ids_match = re.search(r'extensionIds\s*:\s*\[([^\]]*)\]', install_manifest)
     extension_id_match = re.search(r'extensionId\s*:\s*"([a-p]{32})"', install_manifest)
     host_name_match = re.search(r'extensionHostName\s*:\s*"([A-Za-z0-9_.]+)"', install_manifest)
-    if extension_id is None and extension_id_match is not None:
-        extension_id = extension_id_match.group(1)
+    if not isinstance(extension_ids, list) or not extension_ids:
+        if extension_ids_match is not None:
+            extension_ids = re.findall(r'"([a-p]{32})"', extension_ids_match.group(1))
+        elif extension_id_match is not None:
+            extension_ids = [extension_id_match.group(1)]
     if host_name is None and host_name_match is not None:
         host_name = host_name_match.group(1)
 
-if not isinstance(extension_id, str) or re.fullmatch(r"[a-p]{32}", extension_id) is None:
-    raise SystemExit("Invalid Chrome extension id in bundled plugin metadata")
+if (
+    not isinstance(extension_ids, list)
+    or not extension_ids
+    or any(
+        not isinstance(extension_id, str)
+        or re.fullmatch(r"[a-p]{32}", extension_id) is None
+        for extension_id in extension_ids
+    )
+):
+    raise SystemExit("Invalid Chrome extension ids in bundled plugin metadata")
 if not isinstance(host_name, str) or re.fullmatch(r"[A-Za-z0-9_.]+", host_name) is None:
     raise SystemExit("Invalid Chrome native host name in bundled plugin metadata")
+
+extension_ids = list(dict.fromkeys(extension_ids))
 
 manifest_name = f"{host_name}.json"
 manifest = {
@@ -1171,7 +1197,7 @@ manifest = {
     "description": "Codex chrome native messaging host",
     "type": "stdio",
     "path": host_path,
-    "allowed_origins": [f"chrome-extension://{extension_id}/"],
+    "allowed_origins": [f"chrome-extension://{extension_id}/" for extension_id in extension_ids],
 }
 text = json.dumps(manifest, separators=(",", ":"))
 
@@ -1304,6 +1330,7 @@ sync_chrome_bundled_plugin_cache() {
             scripts/check-extension-installed.js \
             scripts/check-native-host-manifest.js \
             scripts/chrome-is-running.js \
+            scripts/extension-ids.json \
             scripts/extension-id.json \
             scripts/installed-browsers.js \
             scripts/open-chrome-window.js; do
@@ -1879,11 +1906,6 @@ find_fnm_codex_cli() {
 }
 
 find_codex_cli() {
-    if command -v codex >/dev/null 2>&1; then
-        command -v codex
-        return 0
-    fi
-
     if [ -n "${HOMEBREW_PREFIX:-}" ]; then
         local homebrew_candidate="$HOMEBREW_PREFIX/bin/codex"
         if [ -x "$homebrew_candidate" ]; then
@@ -1924,7 +1946,20 @@ find_codex_cli() {
         "$HOME/.local/share/pnpm/codex" \
         "$HOME/.linuxbrew/bin/codex" \
         "/home/linuxbrew/.linuxbrew/bin/codex" \
-        "$HOME/.local/bin/codex" \
+        "$HOME/.local/bin/codex"
+    do
+        if [ -x "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+
+    if command -v codex >/dev/null 2>&1; then
+        command -v codex
+        return 0
+    fi
+
+    for candidate in \
         "/usr/local/bin/codex" \
         "/usr/bin/codex"
     do
